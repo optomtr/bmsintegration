@@ -23,6 +23,12 @@ REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=20)
 LOCKDOWN_REASON = "Изолированный режим: обмен с облаком Tuya запрещён настройками"
 LOCKDOWN_LOG_INTERVAL = 3600.0
 
+# Облако отвергло токен раньше его срока: его отозвали или заменили (тот же
+# облачный проект на другом Home Assistant входит заново и гасит наш токен -
+# на объекте он жил минуту-две). Без сброса клиент считал токен живым до его
+# собственного срока, и каждый запрос падал до перезагрузки записи.
+TOKEN_INVALID_CODES = ("1010", "1011")
+
 _LOGGER = logging.getLogger(__name__)
 
 TUYA_ENDPOINTS = {
@@ -247,7 +253,17 @@ class TuyaCloudApi:
                 )
             # Gateways and CDNs answer with HTML on 5xx: do not let the
             # content-type check raise.
-            return await resp.json(content_type=None)
+            data = await resp.json(content_type=None)
+            if (
+                isinstance(data, dict)
+                and str(data.get("code")) in TOKEN_INVALID_CODES
+                and self._token_expire_time != -1
+            ):
+                # Следующий запрос обновит токен сам. Во время обновления
+                # (-1) не трогаем: метку снимает async_get_access_token.
+                self._token_expire_time = 0
+                self._access_token = ""
+            return data
 
         async with self._session as session:
             try:

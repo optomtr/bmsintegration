@@ -31,6 +31,22 @@ the license text.
 
 ## What changed
 
+- A re-paired hub gets its new keys by itself. Re-pairing a hub in Smart Life
+  changes the local_key of the hub and of everything behind it. A 3.4 hub
+  shown the old key accepts the TCP connection and resets it on the handshake;
+  that reset cancelled the connect attempt before the code that asks the cloud
+  for a key was ever reached, so the integration went round in silence - no
+  log line, every device unavailable, until someone pressed «Обновить ключи»
+  (seen on site: three hubs, 79 keys). Two handshake rejections in a row with
+  no successful exchange between them now make the integration compare the
+  keys of the whole entry with the cloud and replace the changed ones in one
+  write. If the cloud returns the same keys the question is asked less and
+  less often (15 min, 1 h, 6 h, then daily). An entry without a cloud account,
+  or in isolated mode, is told why in the log and never calls the cloud.
+- Cloud: a token the cloud rejects before its expiry («1010 token invalid») is
+  dropped at once, and the next request logs in again. It used to be trusted
+  until its own expiry, so every cloud request failed until the entry was
+  reloaded.
 - Climate: a hub that forgot its child no longer turns the switch into text.
   After a hub is re-paired or restarted it answers a child's status query with
   nothing, and the integration shows what Home Assistant remembers. For a

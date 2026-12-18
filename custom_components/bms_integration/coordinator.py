@@ -112,6 +112,20 @@ STATUS_VERIFY_DELAY = 6.0
 # at most this often per device so an unreachable device cannot turn into a
 # steady stream of cloud requests.
 CLOUD_KEY_REFRESH_INTERVAL = 3600.0
+
+# Хаб принял TCP-соединение и оборвал его, не ответив на рукопожатие. Так ведёт
+# себя устройство с протоколом 3.4/3.5, которому предъявили старый local_key:
+# после перепривязки в Smart Life ключ меняется у хаба и у всех, кто за ним.
+# Один обрыв - ещё не довод (занятый хаб тоже рвёт соединения), два подряд без
+# единого удачного обмена между ними - повод сверить ключи с облаком.
+KEY_REJECTIONS_BEFORE_SWEEP = 2
+# Сверка - это запрос в облако за всю запись сразу. Если облако ответило теми же
+# ключами, дело не в ключе, и спрашивать снова незачем: паузы растут до суток.
+KEY_SWEEP_BACKOFF = (900.0, 3600.0, 21600.0, 86400.0)
+# entry_id -> (когда сверяли, сколько раз подряд впустую). На уровне модуля:
+# запись перезагружается после каждой удачной сверки, а счёт должен пережить
+# перезагрузку.
+_KEY_SWEEPS: dict[str, tuple[float, int]] = {}
 AVAILABILITY_REPORT_FILE = "bms_integration_availability.jsonl"
 # The report is a troubleshooting aid, not an archive: rotate it so a
 # flapping device cannot fill the (often SD-card) disk over months.
@@ -156,6 +170,12 @@ class HassLocalTuyaData(NamedTuple):
 
 class TuyaDevice(TuyaListener, ContextualLogger):
     """Cache wrapper for pytuya.TuyaInterface."""
+
+    # Сокет открыт, но устройство ещё ни разу не ответило (см.
+    # KEY_REJECTIONS_BEFORE_SWEEP).
+    _handshake_pending = False
+    _key_rejections = 0
+    _task_key_sweep: asyncio.Task | None = None
 
     def __init__(
         self,
@@ -485,6 +505,7 @@ class TuyaDevice(TuyaListener, ContextualLogger):
                     self._interface.enable_debug(
                         self._device_config.enable_debug, self.friendly_name
                     )
+                    self._handshake_pending = True
                 self._interface.add_dps_to_request(self.dps_to_request)
                 break  # Succeed break while loop
             except asyncio.CancelledError:
@@ -542,6 +563,10 @@ class TuyaDevice(TuyaListener, ContextualLogger):
 
                 self.debug("Retrieving initial state")
                 status = await self._interface.status(cid=self._node_id)
+                # Ответ пришёл, пусть и пустой: рукопожатие состоялось, ключ
+                # устройство приняло.
+                self._handshake_pending = False
+                self._key_rejections = 0
                 if not status and self.dps_to_request:
                     # status() returns {} (never None) when the reply could
                     # not be decrypted or the device answered with an error
@@ -591,6 +616,12 @@ class TuyaDevice(TuyaListener, ContextualLogger):
                 await self.abort_connect()
                 self._clear_connect_task()
             except Exception as e:
+                # Устройство не сбросило соединение, а ответило чужой подписью
+                # или промолчало: тот же отказ принять ключ, только вежливый.
+                if self._handshake_pending and (
+                    "local_key" in str(e) or "key negotiation" in str(e).lower()
+                ):
+                    self._note_key_rejection(str(e))
                 if not (self._fake_gateway and "Not found" in str(e)):
                     # Настоящую причину сохраняем. Раньше её у дочерних
                     # устройств затирали словами "Sub device is not connected",
@@ -738,6 +769,8 @@ class TuyaDevice(TuyaListener, ContextualLogger):
 
     async def abort_connect(self):
         """Abort the connect process to the interface[device]"""
+        # Соединение закрываем мы сами: это не отказ устройства.
+        self._handshake_pending = False
         if self.is_subdevice:
             self._interface = None
             self._clear_connect_task()
@@ -1450,6 +1483,91 @@ class TuyaDevice(TuyaListener, ContextualLogger):
 
         self._task_shutdown_entities = None
 
+    def _note_key_rejection(self, reason: str) -> None:
+        """Устройство оборвало соединение, не ответив на рукопожатие.
+
+        Раньше это был тихий вечный круг: подключились, хаб сбросил соединение,
+        задача подключения отменена обрывом - и до строки, которая просит ключ
+        у облака, дело не доходило. На объекте три хаба перепривязали в Smart
+        Life, ключ сменился у 79 устройств, а в журнале не было ни слова:
+        ключи пришлось обновлять руками.
+        """
+        self._handshake_pending = False
+        self._key_rejections += 1
+        if self._key_rejections < KEY_REJECTIONS_BEFORE_SWEEP or self.is_closing:
+            return
+        self._key_rejections = 0
+        if self._task_key_sweep is not None and not self._task_key_sweep.done():
+            return
+        # Задача записи, а не устройства: её снимет выгрузка записи, и её не
+        # отменит очередной обрыв соединения.
+        self._task_key_sweep = self._entry.async_create_background_task(
+            self.hass,
+            self._async_sweep_keys(reason),
+            f"{DOMAIN}-key-sweep-{self._entry.entry_id}",
+        )
+
+    async def _async_sweep_keys(self, reason: str) -> None:
+        """Сверить ключи всей записи с облаком и заменить сменившиеся.
+
+        Всей записи, а не одного устройства: ключ хаба общий для всех, кто за
+        ним, и каждая правка записи - её перезагрузка. Поштучное обновление
+        перезагружало запись по разу на устройство.
+        """
+        entry = self._entry
+        if entry.data.get(CONF_NO_CLOUD, True):
+            return self.info(
+                "Устройство обрывает соединение на рукопожатии - похоже, сменился "
+                "local_key. Облако к записи не привязано, обновить ключ нечем."
+            )
+        cloud = self._hass_entry.cloud_data
+        if cloud is None or cloud.lockdown:
+            return self.info(
+                "Устройство обрывает соединение на рукопожатии - похоже, сменился "
+                "local_key. Изолированный режим: ключ из облака не запрашивается."
+            )
+
+        now = time.monotonic()
+        last, fruitless = _KEY_SWEEPS.get(entry.entry_id, (None, 0))
+        # После первой пустой сверки ждём первую паузу, после второй - вторую.
+        pause = KEY_SWEEP_BACKOFF[
+            min(max(fruitless - 1, 0), len(KEY_SWEEP_BACKOFF) - 1)
+        ]
+        if last is not None and (now - last) < pause:
+            return self.debug("Сверка ключей была недавно - пропускаем")
+        _KEY_SWEEPS[entry.entry_id] = (now, fruitless + 1)
+
+        self.warning(
+            f"Устройство обрывает соединение на рукопожатии ({reason}) - похоже, "
+            "сменился local_key. Сверяю ключи с облаком."
+        )
+        # Отказ с первого раза - чаще всего устаревший токен: клиент сбрасывает
+        # его на таком ответе, и второй запрос входит в облако заново.
+        result = await cloud.async_get_devices_list(force_update=True)
+        if isinstance(result, str) and result != "ok":
+            result = await cloud.async_get_devices_list(force_update=True)
+        if isinstance(result, str) and result != "ok":
+            return self.warning(f"Облако не отдало список устройств: {result}")
+
+        # Импорт по месту: replace.py нужен только здесь, а этот модуль
+        # загружается раньше всех остальных.
+        from . import replace as replace_mod
+
+        try:
+            summary = await replace_mod.async_refresh_keys(self.hass, entry, apply=True)
+        except replace_mod.ReplaceError as err:
+            return self.warning(f"Сверить ключи с облаком не удалось: {err}")
+
+        if summary.get("applied"):
+            # Ключи заменены, запись сейчас перезагрузится. Счёт пустых сверок
+            # начинаем заново: следующая перепривязка - новый случай.
+            _KEY_SWEEPS[entry.entry_id] = (now, 0)
+            return
+        self.info(
+            "В облаке ключи те же, что в настройках: дело не в ключе. "
+            "Проверьте версию протокола устройства и не занято ли оно другим клиентом."
+        )
+
     async def _update_local_key(self):
         """Retrieve updated local_key from Cloud API and update the config_entry."""
         if self._entry.data.get(CONF_NO_CLOUD, True):
@@ -1613,6 +1731,8 @@ class TuyaDevice(TuyaListener, ContextualLogger):
                 self._ensure_reconnect_task()
             return
         self._interface = None
+        if self._handshake_pending:
+            self._note_key_rejection(str(exc or "Connection lost"))
         if self._disconnect_started_at is None:
             self._disconnect_started_at = time.monotonic()
             self._last_disconnect_reason = str(exc or "Connection lost")
