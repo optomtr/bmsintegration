@@ -31,6 +31,17 @@ the license text.
 
 ## What changed
 
+- Climate: a hub that forgot its child no longer turns the switch into text.
+  After a hub is re-paired or restarted it answers a child's status query with
+  nothing, and the integration shows what Home Assistant remembers. For a
+  thermostat that memory is the word "off", and the entity took it for the
+  device's own value: from then on it switched the unit on with the string
+  "on". An air conditioner whose switch is a boolean silently ignores that -
+  Smart Life worked, Home Assistant did not, until the entry was reloaded
+  (seen on site with nine VRF units after three hubs were re-paired). The
+  on/off values are now learned from real device reports only, a boolean
+  report corrects an entity that guessed wrong, and a remembered "off" is
+  shown as off.
 - A LocalTuya entry can be taken over from the UI, while Home Assistant
   runs. With LocalTuya installed, adding BMS Integration offers «Перенести
   запись из LocalTuya»: the new entry gets the old entry's data and, before

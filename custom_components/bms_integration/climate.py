@@ -60,6 +60,7 @@ from .const import (
     CONF_SWING_HORIZONTAL_DP,
     CONF_SWING_HORIZONTAL_MODES,
     DictSelector,
+    RESTORE_STATES,
 )
 
 # Кондиционер, который не трогается с места, пока не изменится уставка:
@@ -215,6 +216,9 @@ class LocalTuyaClimate(LocalTuyaEntity, ClimateEntity):
     """Tuya climate device."""
 
     _enable_turn_on_off_backwards_compatibility = False
+    # Значение выключателя в _status подставлено из памяти Home Assistant, а не
+    # получено от устройства (см. connection_made).
+    _switch_from_memory = False
 
     def __init__(
         self,
@@ -312,7 +316,15 @@ class LocalTuyaClimate(LocalTuyaEntity, ClimateEntity):
     @property
     def _is_on(self):
         """Return if the device is on."""
-        return self._state and self._state != self._state_off
+        state = self._state
+        if isinstance(state, str):
+            # Строкой сюда приходит не только ответ устройства ("ON"/"off"), но
+            # и слово Home Assistant из памяти ("off", "heat"), когда хаб после
+            # перезагрузки о ребёнке ничего не знает. Сравнение с _state_off
+            # тут не годится: "off" != False, и выключенный кондиционер
+            # считался бы включённым.
+            return state.lower() not in ("off", "false", "0", "")
+        return bool(state) and state != self._state_off
 
     @property
     def supported_features(self):
@@ -687,17 +699,37 @@ class LocalTuyaClimate(LocalTuyaEntity, ClimateEntity):
 
     def connection_made(self):
         """The connection has made with the device and status retrieved. configure entity based on it."""
+        # Хаб о ребёнке ничего не знает (перезагрузился, перепривязан) - вместо
+        # ответа устройства пришла метка «восстановить из памяти», и базовый
+        # класс сейчас подставит в датапоинт то, что помнит Home Assistant.
+        # Для термостата это слово "off" или "heat", а не значение устройства.
+        # По такому слову нельзя судить, чем включать: на объекте девять
+        # кондиционеров с логическим выключателем после перепривязки хаба
+        # получали «включить» строкой "on" и молча её игнорировали - из Smart
+        # Life работало, из Home Assistant нет, и так до перезагрузки записи.
+        from_memory = self._status == RESTORE_STATES
         super().connection_made()
 
-        match self.dp_value(self._dp_id):
+        self._switch_from_memory = from_memory
+        if not from_memory:
+            self._learn_switch_values(self.dp_value(self._dp_id))
+
+        self._seed_target_if_missing()
+
+    def _learn_switch_values(self, value) -> None:
+        """Запомнить, какими значениями устройство включается и выключается.
+
+        Только по настоящему ответу устройства. Логический ответ тоже учит:
+        он же и лечит сущность, которая раньше ошиблась.
+        """
+        match value:
+            case bool():
+                self._state_on, self._state_off = True, False
             case str() as v if v.lower() in ("on", "off"):
                 self._state_on = "ON" if v.isupper() else "on"
                 self._state_off = "OFF" if v.isupper() else "off"
-            case int() as v if not isinstance(v, bool) and v in (0, 1):
-                self._state_on = 1
-                self._state_off = 0
-
-        self._seed_target_if_missing()
+            case int() as v if v in (0, 1):
+                self._state_on, self._state_off = 1, 0
 
     def _seed_target_if_missing(self) -> None:
         """Дослать уставку, если хаб её не знает.
@@ -781,6 +813,12 @@ class LocalTuyaClimate(LocalTuyaEntity, ClimateEntity):
         if (reported := self.dp_value(self._dp_id)) is not None or self._state is None:
             # Молчание по датапоинту - не новое значение (см. entity.py).
             self._state = reported
+
+        # Первое обновление после восстановления несёт значение из памяти, а
+        # не от устройства; все следующие - зеркало того, что прислал хаб.
+        from_memory, self._switch_from_memory = self._switch_from_memory, False
+        if reported is not None and not from_memory:
+            self._learn_switch_values(reported)
 
         # Update target temperature. `is not None`, not truthiness: a real
         # reading of 0 degrees used to be discarded as "no data".
