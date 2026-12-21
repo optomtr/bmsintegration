@@ -85,7 +85,7 @@ const fixtures = {
     // Форма должна повторять _summary() из websocket.py: пропущенное поле
     // здесь означает "undefined" на плитке у оператора.
     summary: { total: 2, online: 2, connecting: 0, reconnecting: 0, grace: 0,
-               unavailable: 0, config: 0, bad_gateways: 0, bad_gateway_children: 0,
+               unavailable: 0, hub_offline: 0, ignoring: 0, config: 0, bad_gateways: 0, bad_gateway_children: 0,
                gateways: 1, subdevices: 0, quiet: 0, entities: 4 },
     entries: [{ entry_id: "e1", title: "Дом", devices: 2, entities: 4, problems: 0, no_cloud: true }],
   },
@@ -306,6 +306,25 @@ try {
   cases.push(["по сущностям Zigbee 5, шлюзы 2, Кухня 5, Без комнаты 2",
               legendN(g2, "Zigbee за шлюзом") === 5 && legendN(g2, "Шлюзы") === 2 &&
               legendN(g2, "Кухня") === 5 && legendN(g2, "Без комнаты") === 2]);
+
+  // Честный статус: «сокет открыт» и «работает» - разные вещи.
+  const ph = new Panel();
+  ph.d = JSON.parse(JSON.stringify(fixtures));
+  ph.d.overview.devices = [
+    device("a", "Лампа", { is_subdevice: true, state: "hub_offline", last_error: "Шлюз «X5» на связи, но не видит это устройство" }),
+    device("b", "Кондиционер", { is_subdevice: true, state: "ignoring", last_error: "команды не выполнило" }),
+    device("c", "Реле"), device("e", "Реле 2"),
+  ];
+  ph.s.entryFilter = "e1";
+  const h1 = ph.vOverview();
+  cases.push(["неслушающееся и невидимое шлюзу - не «онлайн»", /data-count="50">50<\/span>%/.test(h1)]);
+  cases.push(["названы оба новых состояния", h1.includes("Не слушается") && h1.includes("Шлюз не видит")]);
+  cases.push(["в списке внимания видна причина",
+              h1.includes("на связи, но не видит это устройство") && h1.includes("команды не выполнило")]);
+  ph.d.topology.tree[0].children = [{ id: "a", kind: "device", name: "Лампа", state: "hub_offline", device_id: "a", children: [] }];
+  ph.s.selected = "a";
+  const h2 = ph.vMap();
+  cases.push(["карточка узла объясняет состояние", /warnbox[\s\S]*Шлюз «X5» на связи/.test(h2)]);
 
   // Вступление - один раз на заход в обзор. Экран перерисовывается при
   // каждом опросе; без этой проверки кольцо и числа проигрывались бы заново

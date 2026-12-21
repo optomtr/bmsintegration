@@ -51,6 +51,9 @@ class SubdeviceProbe:
     def status_updated(self, status):
         self.status_updates.append(status)
 
+    def dps_reported(self, dps):
+        pass
+
 
 class GatewayListener(pytuya.EmptyListener):
     def __init__(self, cids):

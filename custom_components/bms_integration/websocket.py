@@ -51,6 +51,7 @@ from .coordinator import (
     HassLocalTuyaData,
     TuyaDevice,
 )
+from .honest_state import device_reason, device_state
 from .panel import DATA_LOG_BUFFER
 from .registry_compat import device_by_identifier
 
@@ -675,27 +676,8 @@ def _running_index(data: HassLocalTuyaData) -> dict[str, TuyaDevice]:
 
 
 def _device_state(device: TuyaDevice | None) -> str:
-    """Collapse the coordinator's flags into one state the panel can show.
-
-    The order matters: a device can be both "connecting" and "inside the grace
-    window", and the panel should name the thing the operator can act on.
-    """
-    if device is None:
-        return "config"
-    if device.connected:
-        return "online"
-    if device.is_connecting:
-        return "connecting"
-    if device.reconnecting:
-        # Distinguish the quiet tolerance window from an outright retry storm:
-        # during grace the last known state is still being shown to the house.
-        started = device._disconnect_started_at
-        if started is not None and (time.monotonic() - started) < AVAILABILITY_GRACE_PERIOD:
-            return "grace"
-        return "reconnecting"
-    if device.starting:
-        return "connecting"
-    return "unavailable"
+    """One state the panel can show; the rules live in honest_state.py."""
+    return device_state(device, AVAILABILITY_GRACE_PERIOD)
 
 
 def _redacted(config: dict) -> dict:
@@ -812,7 +794,7 @@ def _device_rows(
                     "connected": bool(device.connected) if device else False,
                     "available": bool(device.available) if device else False,
                     "retries": device._consecutive_connection_failures if device else 0,
-                    "last_error": (device._last_disconnect_reason or "") if device else config_issue,
+                    "last_error": device_reason(device, state) if device else config_issue,
                     "config_issue": config_issue,
                     "enable_debug": bool(config.get("enable_debug")),
                     "last_update_age": last_age,
@@ -849,6 +831,8 @@ def _summary(rows: list[dict]) -> dict:
         "reconnecting": by_state.get("reconnecting", 0),
         "grace": by_state.get("grace", 0),
         "unavailable": by_state.get("unavailable", 0),
+        "hub_offline": by_state.get("hub_offline", 0),
+        "ignoring": by_state.get("ignoring", 0),
         "config": by_state.get("config", 0),
         "bad_gateways": len(bad_gateways),
         "bad_gateway_children": sum(r["sub_device_count"] for r in bad_gateways),

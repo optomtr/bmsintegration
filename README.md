@@ -31,6 +31,21 @@ the license text.
 
 ## What changed
 
+- An honest device status in the panel. "Online" used to mean only that the
+  hub's socket is open, so it was shown for a lamp the hub itself lists as
+  offline and for an air conditioner that accepts commands and does nothing
+  (nine VRF units on site, all "online"). Two states are new: «Шлюз не видит» -
+  the hub is up and reported the device offline three polls in a row - and
+  «Не слушается» - two on/off commands in a row were accepted but neither
+  reported back nor confirmed when asked. Every state carries its reason in
+  words; a child of a dead hub names the hub instead of an empty cell. A device
+  that reports its new state costs no extra request. Gates, locks and buttons
+  are not judged: their datapoint is a pulse that falls back by itself.
+- House accidents are rehearsed end to end (`tests/test_house_accidents.py`,
+  protocols 3.4 and 3.5, a real socket against the simulator): a power cut with
+  Home Assistant up before the hub, a hub that forgot its children, a re-paired
+  hub with new keys, a new address, one device unplugged, a device that ignores
+  commands. In each the house must come back without hands.
 - A re-paired hub gets its new keys by itself. Re-pairing a hub in Smart Life
   changes the local_key of the hub and of everything behind it. A 3.4 hub
   shown the old key accepts the TCP connection and resets it on the handshake;

@@ -388,12 +388,16 @@ class Simulator:
         corrupt_every: int = 0,
         forgotten_cids: set[str] | None = None,
         reset_on_bad_key: bool = False,
+        ignoring_cids: set[str] | None = None,
     ):
         self.devices = devices
         # Настоящий хаб 3.4 (GBZ01) на кадр, подписанный чужим ключом, не
         # молчит, а сбрасывает соединение: так выглядит перепривязка хаба в
         # Smart Life для клиента со старым local_key.
         self.reset_on_bad_key = reset_on_bad_key
+        # Устройства, которые команду не выполняют: хаб её принял и подтвердил,
+        # а само устройство не изменилось и ничего не сообщило.
+        self.ignoring_cids = ignoring_cids or set()
         self.offline = offline
         # Sub-devices the hub reports as offline / only "nearby", and how many
         # children it lists per reply frame.
@@ -551,6 +555,10 @@ class Simulator:
                 async with self._relay_lock:
                     await asyncio.sleep(self.reply_delay)
             dps = body.get("dps") or inner.get("dps") or {}
+            if cid in self.ignoring_cids:
+                writer.write(codec.frame(msg.seqno, msg.cmd, None))
+                await writer.drain()
+                return dev_id
             if state is not None:
                 state.update(dps)
                 self.forgotten_cids.discard(cid)

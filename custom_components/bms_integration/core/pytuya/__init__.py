@@ -638,6 +638,13 @@ class TuyaListener(ABC):
     def subdevice_state_updated(self, state: SubdeviceState):
         """Device is offline or online."""
 
+    def dps_reported(self, dps: dict):
+        """Значения, которые назвало само устройство, - без кэша и ожиданий.
+
+        status_updated несёт весь кэш, а в нём лежит и то, что мы только
+        надеемся увидеть после команды. Проверять выполнение по нему нельзя.
+        """
+
 
 class EmptyListener(TuyaListener):
     """Listener doing nothing."""
@@ -947,6 +954,8 @@ class TuyaProtocol(asyncio.Protocol, ContextualLogger):
                 else:
                     status = self.dps_cache.get("parent", {})
 
+                if dps_payload:
+                    listener.dps_reported(dps_payload)
                 listener.status_updated(status)
 
         return MessageDispatcher(self.id, _status_update, self.version, self.local_key)
@@ -1228,6 +1237,12 @@ class TuyaProtocol(asyncio.Protocol, ContextualLogger):
                 self.dps_cache.update({status["cid"]: status["dps"]})
             else:
                 self.dps_cache["parent"].update(status["dps"])
+
+            listener = self.listener and self.listener()
+            if listener is not None and (child := status.get("cid") or cid):
+                listener = listener.sub_devices.get(child)
+            if listener is not None and isinstance(status["dps"], dict):
+                listener.dps_reported(status["dps"])
 
         return self.dps_cache.get(cid or "parent", {})
 

@@ -45,6 +45,9 @@ class Child:
     def subdevice_state_updated(self, state):
         pass
 
+    def dps_reported(self, dps):
+        pass
+
 
 class Gateway(pytuya.TuyaListener):
     def __init__(self):

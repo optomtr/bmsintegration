@@ -50,8 +50,12 @@ const ST = {
   grace:        { label: "Grace-период",    color: C.grace, icon: "i-clock" },
   unavailable:  { label: "Недоступно",      color: C.bad,   icon: "i-octagon" },
   stale:        { label: "Шлюз залип",      color: C.stale, icon: "i-alert" },
+  hub_offline:  { label: "Шлюз не видит",   color: C.stale, icon: "i-zigbee" },
+  ignoring:     { label: "Не слушается",    color: C.bad,   icon: "i-alert" },
   config:       { label: "Ошибка конфиг.",  color: C.cfg,   icon: "i-gear" },
 };
+// Порядок состояний в кольце, легенде и фильтрах - один на всю панель.
+const STATE_ORDER = ["online", "ignoring", "hub_offline", "connecting", "reconnecting", "grace", "unavailable", "config"];
 const KIND = {
   entry:   { icon: "i-shield", label: "Запись конфигурации",   color: C.mut2, size: "13.5px", weight: "600", font: "inherit" },
   gateway: { icon: "i-zigbee", label: "Шлюз Zigbee",           color: "#3E76A8", size: "13px", weight: "600", font: "inherit" },
@@ -82,6 +86,7 @@ const EVENT_META = {
   disconnect_detected: { label: "Разрыв связи", color: C.bad, icon: "i-octagon" },
   reconnect_succeeded: { label: "Связь восстановлена", color: C.ok, icon: "i-check" },
   command_failed: { label: "Команда не прошла", color: C.bad, icon: "i-alert" },
+  command_ignored: { label: "Устройство не слушается", color: C.bad, icon: "i-alert" },
   startup_recovery: { label: "Восстановление при старте", color: C.warn, icon: "i-refresh" },
   gateway_probe_failed: { label: "Шлюз не ответил", color: C.stale, icon: "i-alert" },
   dps_refresh_failed: { label: "Опрос DPS не удался", color: C.warn, icon: "i-refresh" },
@@ -552,6 +557,7 @@ class BmsControlCenter extends HTMLElement {
       total: rows.length, online: by.online || 0, connecting: by.connecting || 0,
       reconnecting: by.reconnecting || 0, grace: by.grace || 0,
       unavailable: by.unavailable || 0, config: by.config || 0,
+      hub_offline: by.hub_offline || 0, ignoring: by.ignoring || 0,
       bad_gateways: badGw.length, bad_gateway_children: badGw.reduce((a, g) => a + g.sub_device_count, 0),
       gateways: rows.filter((r) => r.is_gateway).length,
       subdevices: rows.filter((r) => r.is_subdevice).length,
@@ -575,6 +581,7 @@ class BmsControlCenter extends HTMLElement {
       online: by.online || 0, connecting: by.connecting || 0,
       reconnecting: by.reconnecting || 0, grace: by.grace || 0,
       unavailable: by.unavailable || 0, config: by.config || 0,
+      hub_offline: by.hub_offline || 0, ignoring: by.ignoring || 0,
       bad_gateways: badGw.length,
       bad_gateway_children: rows.filter((r) => badIds.has(r.gateway_id)).reduce((a, r) => a + w(r), 0),
     };
@@ -597,7 +604,7 @@ class BmsControlCenter extends HTMLElement {
   // Кольцо здоровья: секторы по состояниям, по часовой от верха. Длины -
   // доли окружности; между секторами небольшой зазор, если их больше одного.
   healthRing(s) {
-    const order = ["online", "connecting", "reconnecting", "grace", "unavailable", "config"];
+    const order = STATE_ORDER;
     const R = 54, CIRC = 2 * Math.PI * R;
     const parts = order.map((k) => ({ k, n: s[k] || 0 })).filter((p) => p.n > 0);
     const total = Math.max(1, s.total);
@@ -706,6 +713,8 @@ class BmsControlCenter extends HTMLElement {
       { label: "Переподключение", value: s.reconnecting, icon: "i-refresh", color: C.warn, note: "ретраи", vColor: s.reconnecting ? C.warn : C.ink },
       { label: "Grace-период", value: s.grace, icon: "i-clock", color: C.grace, note: "ожидание", vColor: s.grace ? C.grace : C.ink },
       { label: "Недоступно", value: s.unavailable, icon: "i-octagon", color: C.bad, note: "подтв. сбой", vColor: s.unavailable ? C.bad : C.ink },
+      { label: "Шлюз не видит", value: s.hub_offline, icon: "i-zigbee", color: C.stale, note: "питание, батарейка", vColor: s.hub_offline ? C.stale : C.ink },
+      { label: "Не слушается", value: s.ignoring, icon: "i-alert", color: C.bad, note: "команды не выполняет", vColor: s.ignoring ? C.bad : C.ink },
       { label: "Шлюзы с проблемой", value: s.bad_gateways, icon: "i-alert", color: C.stale, note: s.bad_gateway_children ? `${s.bad_gateway_children} ${byEntities ? "сущн." : "детей"}` : "", vColor: s.bad_gateways ? C.stale : C.ink },
     ].map((t, i) => `
       <div class="tile" style="--tc:${t.color};--d:${(i * 0.04).toFixed(2)}s">
@@ -713,7 +722,7 @@ class BmsControlCenter extends HTMLElement {
         <div class="tv"><span style="color:${t.vColor}" data-count="${t.value}">${t.value}</span><span class="tn">${t.note || ""}</span></div>
       </div>`).join("");
 
-    const order = ["online", "connecting", "reconnecting", "grace", "unavailable", "config"];
+    const order = STATE_ORDER;
     const health = order.map((k) => ({ k, n: s[k] || 0, c: ST[k].color, l: ST[k].label }));
     const legend = health.map((h) => `
       <button data-act="filter-state" data-state="${h.k}" class="hrow">
@@ -827,7 +836,7 @@ class BmsControlCenter extends HTMLElement {
   vMap() {
     if (!this.d.topology) return `<div class="pad muted">Загрузка карты…</div>`;
     const s = this.sum();
-    const chips = ["online", "connecting", "reconnecting", "grace", "unavailable", "config"].map((k) => {
+    const chips = STATE_ORDER.map((k) => {
       const on = this.s.mapState === k;
       return `<button data-act="chip" data-state="${k}" class="chip" style="border-color:${on ? ST[k].color : "#DDE3E9"};
         background:${on ? soft(ST[k].color, 0.1) : C.card};color:${on ? ST[k].color : C.ink3};font-weight:${on ? 600 : 500}">
@@ -929,6 +938,7 @@ class BmsControlCenter extends HTMLElement {
 
     const warn = row && row.state !== "online" && row.is_gateway
       ? `Шлюз недоступен — это объясняет состояние ${plural(row.sub_device_count, "дочернего устройства", "дочерних устройств", "дочерних устройств")}.`
+      : row && ["hub_offline", "ignoring"].includes(row.state) ? `${row.last_error}.`
       : row && row.quiet ? `Устройство не отвечало ${age(row.last_update_age)} — возможно, шлюз перестал его перечислять.` : "";
 
     return `<aside style="flex:0 1 330px;min-width:280px;background:${C.card};border:1px solid ${C.line};border-radius:10px;box-shadow:0 1px 2px rgba(24,39,58,.05)">

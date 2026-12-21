@@ -42,6 +42,12 @@ from .core.pytuya import (
 )
 from .core.pytuya.parser import DecodeError
 
+from .honest_state import (
+    CONFIRM_DELAY,
+    HUB_OFFLINE_REPORTS,
+    CommandWatch,
+    confirmable_dps,
+)
 from .const import (
     ATTR_UPDATED_AT,
     DEFAULT_GRACE_PERIOD,
@@ -182,6 +188,9 @@ class TuyaDevice(TuyaListener, ContextualLogger):
     _handshake_pending = False
     _key_rejections = 0
     _task_key_sweep: asyncio.Task | None = None
+    # Выполняет ли устройство команды (см. honest_state.CommandWatch).
+    _command_watch: CommandWatch | None = None
+    _unsub_command_check: CALLBACK_TYPE | None = None
 
     def __init__(
         self,
@@ -212,6 +221,9 @@ class TuyaDevice(TuyaListener, ContextualLogger):
         self._subdevice_off_count: int = 0
         self._command_failures: int = 0
         self._last_key_refresh: float = -CLOUD_KEY_REFRESH_INTERVAL
+        self._command_watch = CommandWatch(
+            confirmable_dps(self._device_config.entities)
+        )
 
         # last_update_time: Sleep timer, a device that reports the status every x seconds then goes into sleep.
         self._last_update_time = time.monotonic() - 5
@@ -906,6 +918,8 @@ class TuyaDevice(TuyaListener, ContextualLogger):
             self._unsub_status_verify()
             self._unsub_status_verify = None
 
+        self._cancel_command_check()
+
         if getattr(self, "_unsub_startup_window", None) is not None:
             self._unsub_startup_window()
             self._unsub_startup_window = None
@@ -938,11 +952,25 @@ class TuyaDevice(TuyaListener, ContextualLogger):
                     answered.set()
                     return
             payload, self._pending_status = self._pending_status.copy(), {}
+            # До отправки: отчёт устройства может обогнать подтверждение шлюза.
+            if self._command_watch is not None and not self._fake_gateway:
+                self._command_watch.sent(payload)
             try:
-                await self._interface.set_dps(payload, cid=self._node_id)
+                if (interface := self._interface) is None:
+                    # Пока команда ждала очереди, соединение оборвалось.
+                    raise ConnectionError(
+                        f"Device {self._device_config.name} is not connected"
+                    )
+                await interface.set_dps(payload, cid=self._node_id)
+                self._schedule_command_check()
             except asyncio.CancelledError:
                 raise
             except Exception as ex:  # pylint: disable=broad-except
+                if isinstance(ex, TimeoutError):
+                    # Подтверждения нет, но команда могла и дойти - проверим.
+                    self._schedule_command_check()
+                elif self._command_watch is not None:
+                    self._command_watch.forget_pending()
                 self.warning(f"Failed to set values {payload} --> {ex}")
                 await self._async_handle_command_failure(ex)
                 # The caller has to know the command was lost: the optimistic
@@ -1048,6 +1076,64 @@ class TuyaDevice(TuyaListener, ContextualLogger):
         except Exception as ex:  # pylint: disable=broad-except
             self.debug(f"Не удалось закрыть соединение: {ex}")
 
+    @property
+    def hub_says_offline(self) -> bool:
+        """Шлюз на связи и сам говорит, что этого устройства в сети нет."""
+        return bool(
+            self.is_subdevice
+            and self.gateway is not None
+            and self.gateway.connected
+            and self._subdevice_off_count >= HUB_OFFLINE_REPORTS
+        )
+
+    @property
+    def commands_ignored(self) -> bool:
+        """Связь есть, а команды устройство не выполняет."""
+        return self._command_watch is not None and self._command_watch.ignored
+
+    @callback
+    def dps_reported(self, dps: dict) -> None:
+        """Устройство назвало свои значения - сверить с тем, что ему велели."""
+        if self._command_watch is None:
+            return
+        self._command_watch.reported(dps)
+        if not self._command_watch.waiting:
+            self._cancel_command_check()
+
+    @callback
+    def _cancel_command_check(self) -> None:
+        if self._unsub_command_check is not None:
+            self._unsub_command_check()
+            self._unsub_command_check = None
+
+    @callback
+    def _schedule_command_check(self) -> None:
+        """Переспросить устройство, если о выполнении оно само не сообщит.
+
+        Исправное устройство отчитывается за доли секунды и проверку снимает,
+        поэтому лишнего запроса на каждую команду нет - только на те, о
+        которых устройство промолчало.
+        """
+        if self._command_watch is None:
+            return
+        self._cancel_command_check()
+        if self.is_closing or not self._command_watch.waiting:
+            return
+        self._unsub_command_check = async_call_later(
+            self.hass, CONFIRM_DELAY, self._async_check_command
+        )
+
+    async def _async_check_command(self, _now=None) -> None:
+        self._unsub_command_check = None
+        if not await self.async_verify_status():
+            # Не ответил никто: это обрыв или затор, а не отказ выполнять.
+            self._command_watch.forget_pending()
+            return
+        if self._command_watch.give_up():
+            reason = "Команды приняты, но устройство их не выполняет"
+            self.warning(reason)
+            self._availability_report("command_ignored", reason)
+
     @callback
     def schedule_status_verify(self) -> None:
         """Переспросить у устройства настоящее состояние после команды без ответа.
@@ -1073,20 +1159,24 @@ class TuyaDevice(TuyaListener, ContextualLogger):
         self._unsub_status_verify = None
         await self.async_verify_status()
 
-    async def async_verify_status(self) -> None:
-        """Спросить у устройства настоящее состояние и принять его."""
+    async def async_verify_status(self) -> bool:
+        """Спросить у устройства настоящее состояние и принять его.
+
+        True - на вопрос ответили (пусть даже пустотой).
+        """
         interface = self._interface
         if self.is_closing or interface is None or not interface.is_connected:
-            return
+            return False
         try:
             status = await interface.status(cid=self._node_id)
         except asyncio.CancelledError:
             raise
         except Exception as ex:  # pylint: disable=broad-except
             self.debug(f"Сверка состояния не удалась: {ex}")
-            return
+            return False
         if status:
             self.status_updated(status)
+        return True
 
     def _transport_recently_alive(self) -> bool:
         """Был ли на общем сокете свежий успешный обмен.
@@ -1839,6 +1929,9 @@ class TuyaDevice(TuyaListener, ContextualLogger):
                 self._ensure_reconnect_task()
             return
         self._interface = None
+        self._cancel_command_check()
+        if self._command_watch is not None:
+            self._command_watch.forget_pending()
         if self._handshake_pending:
             self._note_key_rejection(str(exc or "Connection lost"))
         if self._disconnect_started_at is None:
