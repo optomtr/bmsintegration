@@ -387,8 +387,13 @@ class Simulator:
         reply_delay: float = 0.0,
         corrupt_every: int = 0,
         forgotten_cids: set[str] | None = None,
+        reset_on_bad_key: bool = False,
     ):
         self.devices = devices
+        # Настоящий хаб 3.4 (GBZ01) на кадр, подписанный чужим ключом, не
+        # молчит, а сбрасывает соединение: так выглядит перепривязка хаба в
+        # Smart Life для клиента со старым local_key.
+        self.reset_on_bad_key = reset_on_bad_key
         self.offline = offline
         # Sub-devices the hub reports as offline / only "nearby", and how many
         # children it lists per reply frame.
@@ -456,7 +461,15 @@ class Simulator:
                         )
                     except Exception as ex:  # noqa: BLE001
                         _LOGGER.debug("undecodable frame: %s", ex)
+                        if self.reset_on_bad_key:
+                            writer.transport.abort()
+                            return
                         continue
+                    if self.reset_on_bad_key and not msg.crc_good:
+                        # Подпись кадра не сошлась: у клиента другой local_key.
+                        _LOGGER.debug("frame signed with a foreign key: reset")
+                        writer.transport.abort()
+                        return
                     seen = await self._respond(writer, msg, codec, seen) or seen
         except (ConnectionResetError, asyncio.IncompleteReadError):
             pass

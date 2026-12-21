@@ -31,6 +31,33 @@ the license text.
 
 ## What changed
 
+- A re-paired hub gets its new keys by itself. Re-pairing a hub in Smart Life
+  changes the local_key of the hub and of everything behind it. A 3.4 hub
+  shown the old key accepts the TCP connection and resets it on the handshake;
+  that reset cancelled the connect attempt before the code that asks the cloud
+  for a key was ever reached, so the integration went round in silence - no
+  log line, every device unavailable, until someone pressed «Обновить ключи»
+  (seen on site: three hubs, 79 keys). Two handshake rejections in a row with
+  no successful exchange between them now make the integration compare the
+  keys of the whole entry with the cloud and replace the changed ones in one
+  write. If the cloud returns the same keys the question is asked less and
+  less often (15 min, 1 h, 6 h, then daily). An entry without a cloud account,
+  or in isolated mode, is told why in the log and never calls the cloud.
+- Cloud: a token the cloud rejects before its expiry («1010 token invalid») is
+  dropped at once, and the next request logs in again. It used to be trusted
+  until its own expiry, so every cloud request failed until the entry was
+  reloaded.
+- Climate: a hub that forgot its child no longer turns the switch into text.
+  After a hub is re-paired or restarted it answers a child's status query with
+  nothing, and the integration shows what Home Assistant remembers. For a
+  thermostat that memory is the word "off", and the entity took it for the
+  device's own value: from then on it switched the unit on with the string
+  "on". An air conditioner whose switch is a boolean silently ignores that -
+  Smart Life worked, Home Assistant did not, until the entry was reloaded
+  (seen on site with nine VRF units after three hubs were re-paired). The
+  on/off values are now learned from real device reports only, a boolean
+  report corrects an entity that guessed wrong, and a remembered "off" is
+  shown as off.
 - **Longevity audit (November 2026): built to run unattended for years.**
   Five independent code reviews, a soak on a real Home Assistant core (260
   entry reloads, 15 gateway drops, idle with dead devices), a protocol fuzzer
