@@ -351,6 +351,17 @@ try {
   cases.push(["возврат на обзор играет его снова", back]);
   cases.push(["переключение режима играет его снова", onToggle]);
 
+  // Меню «Настроить» живёт в панели: кнопки есть, и наружу никто не уводит.
+  const ps = new Panel();
+  ps.d = JSON.parse(JSON.stringify(fixtures));
+  ps.s.deviceId = "d1"; ps.s.deviceTab = "entities";
+  ps.d.device.entity_configs.push({ id: "9", platform: "sensor", name: "Потерянный", mapping: {} });
+  const ents = ps.vDevice(), sets = ps.vSettings();
+  cases.push(["сущность правится по платформе и датапоинту", ents.includes('data-platform="switch" data-dp="1"')]);
+  cases.push(["сущность без записи в HA тоже можно открыть", ents.includes("Потерянный") && ents.includes('data-platform="sensor" data-dp="9"')]);
+  cases.push(["у устройства есть «Изменить» и «Добавить сущность»", ents.includes('data-act="setup-device"') && ents.includes("Добавить сущность")]);
+  cases.push(["в настройках всё меню мастера", ["add_device", "configure_cloud", "add_cloud_lock"].every((x) => sets.includes(`data-step="${x}"`)) && sets.includes('data-act="setup-pick"')]);
+
   for (const [name, ok] of cases) {
     if (ok) console.log(`  ✓ ${name}`);
     else { console.error(`  ✗ ${name}`); failed++; }

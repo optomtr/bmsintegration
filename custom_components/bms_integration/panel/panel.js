@@ -41,6 +41,7 @@ const panelAssetUrl = (name, self = SELF_URL) => self
 const calibrationUrl = (self = SELF_URL) => panelAssetUrl("calibration.js", self);
 const manualColorsUrl = (self = SELF_URL) => panelAssetUrl("manual_colors.js", self);
 const coverCalibrationUrl = (self = SELF_URL) => panelAssetUrl("cover_calibration.js", self);
+const setupMenuUrl = (self = SELF_URL) => panelAssetUrl("setup_menu.js", self);
 
 // Состояния из брифа: явный текст + цвет + иконка, никогда только цвет.
 const ST = {
@@ -1006,6 +1007,7 @@ class BmsControlCenter extends HTMLElement {
             <div class="mono small mut" style="margin-top:3px">${esc(r.host)} · ${esc(r.protocol)}${r.node_id ? " · node " + esc(r.node_id) : ""} · ${esc(r.model || "Tuya")}</div>
           </div>
           <div style="display:flex;gap:7px;flex-wrap:wrap">
+            ${btn("Изменить", { act: "setup-device", data: `data-id="${esc(r.device_id)}"`, ico: "i-pencil" })}
             ${btn("Обновить DPS", { act: "dev-refresh", data: `data-id="${esc(r.device_id)}"`, ico: "i-refresh" })}
             ${btn("Тест статуса", { act: "dev-test", data: `data-id="${esc(r.device_id)}"`, ico: "i-play" })}
             ${btn("Переподключить", { act: "dev-reconnect", data: `data-id="${esc(r.device_id)}"`, ico: "i-link" })}
@@ -1236,6 +1238,31 @@ class BmsControlCenter extends HTMLElement {
     }
   }
 
+  /** Меню «Настроить» внутри панели: правка устройства и сущности, мастер. */
+  async openSetup(opts, from) {
+    if (this._calib || this._calibOpening) return;
+    this._calibOpening = true;
+    try {
+      this._setupMod ||= import(setupMenuUrl());
+      const mod = await this._setupMod;
+      this._calib = mod.openSetup({
+        ...opts, returnFocus: from,
+        ws: (type, payload) => this.ws(type, payload),
+        api: (method, path, body) => this._hass.callApi(method, path, body),
+        toast: (text, bad) => this.toast(text, bad),
+        onClose: (changed) => {
+          this._calib = null;
+          if (changed) this.refresh(true);
+        },
+      });
+    } catch (err) {
+      this._setupMod = null;
+      this.toast(`Не удалось открыть настройки: ${err?.message || err}`, true);
+    } finally {
+      this._calibOpening = false;
+    }
+  }
+
   async openManualColors(entityId) {
     // Модуль грузится не мгновенно: второе касание за это время открыло бы второе окно.
     if (this._calib || this._calibOpening) return;
@@ -1265,13 +1292,18 @@ class BmsControlCenter extends HTMLElement {
   }
 
   dvEntities(d) {
-    const map = {};
-    (d.entity_configs || []).forEach((c) => (map[c.id] = c));
+    // Один датапоинт бывает у сущностей разных платформ - ключ составной.
+    const map = {}, seen = new Set();
+    (d.entity_configs || []).forEach((c) => (map[`${c.platform}:${c.id}`] = c));
+    const edit = (c, name) => btn("Изменить", { act: "setup-entity", small: true, ico: "i-pencil",
+      data: `data-platform="${esc(c.platform)}" data-dp="${esc(c.id)}" data-name="${esc(name)}"` });
     const rows = d.device.entities.map((e) => {
       // Сопоставление строго по датапоинту из unique_id. Поиск по префиксу
       // платформы давал один и тот же DP всем каналам многоклавишного
       // выключателя.
-      const cfg = (e.dp_id && map[e.dp_id]) || null;
+      const key = `${e.domain}:${e.dp_id}`;
+      const cfg = (e.dp_id && map[key]) || null;
+      if (cfg) seen.add(key);
       const mapping = cfg ? Object.entries(cfg.mapping).filter(([k]) => k !== "platform")
         .map(([k, v]) => `${k.replace(/_dp$/, "")}=${v}`).join(" · ") : "";
       const bad = e.state === "unavailable" || e.state === "unknown";
@@ -1280,10 +1312,14 @@ class BmsControlCenter extends HTMLElement {
         <span class="mono small">${esc(e.domain)}</span>
         <span class="mono small mut">${esc(mapping || "—")}</span>
         <span style="font-weight:600;color:${bad ? C.bad : C.ink}">${esc(e.state ?? "—")}</span>
-        ${btn("Изменить", { act: "edit-entity", data: `data-eid="${esc(e.entity_id)}"`, small: true, ico: "i-pencil" })}
+        ${cfg ? edit(cfg, e.name === e.entity_id ? cfg.name || d.device.name : e.name) : "<span></span>"}
       </div>`;
-    }).join("");
-    return `${cardOpen(`Сущности устройства · ${d.device.entity_count}`)}
+    }).join("") + (d.entity_configs || []).filter((c) => !seen.has(`${c.platform}:${c.id}`)).map((c) => `<div class="erow">
+        <span class="ename2">${esc(c.name || `DP ${c.id}`)}</span><span class="mono small">${esc(c.platform)}</span>
+        <span class="mono small mut">id=${esc(c.id)}</span>
+        <span class="mut">нет в Home Assistant</span>${edit(c, c.name || `DP ${c.id}`)}</div>`).join("");
+    return `${cardOpen(`Сущности устройства · ${d.device.entity_count}`,
+      btn("Добавить сущность", { act: "setup-entity", small: true, ico: "i-plus" }))}
       <div style="overflow-x:auto"><div style="min-width:760px">
         <div class="ehead"><span>Сущность</span><span>Платформа</span><span>Сопоставление DP</span><span>Состояние HA</span><span></span></div>
         ${rows || empty("У устройства нет сущностей", "i-alert", C.mut)}
@@ -1345,7 +1381,7 @@ class BmsControlCenter extends HTMLElement {
       .filter(([k]) => !["entities", "dps_strings"].includes(k))
       .map(([k, v]) => [k, typeof v === "object" ? JSON.stringify(v) : String(v)]);
     return `${cardOpen("Транспорт и устройство",
-      `<span class="small mut">ключи и секреты не передаются в панель</span>`)}
+      btn("Сохранить как шаблон", { act: "setup-template", data: `data-id="${esc(d.device.device_id)}"`, small: true }))}
       <div style="padding:14px">${kv(fields)}</div>${cardClose}
       ${cardOpen("Датапоинты устройства")}
       <div style="padding:14px"><pre class="pre">${esc((c.dps_strings || []).join("\n") || "—")}</pre></div>${cardClose}`;
@@ -1421,7 +1457,7 @@ class BmsControlCenter extends HTMLElement {
             </div>
             <div style="flex:1 1 240px;min-width:220px;display:flex;flex-direction:column;gap:8px">
               <select id="add-template" style="width:100%">
-                <option value="">— без образца: сущности настроите в мастере —</option>
+                <option value="">— без образца: сущности добавите в карточке устройства —</option>
                 ${configured.map((c) => `<option value="${esc(c.device_id)}">
                   по образцу: ${esc(c.name)} · ${plural(c.entity_count, "сущность", "сущности", "сущностей")}
                 </option>`).join("")}
@@ -1478,8 +1514,8 @@ class BmsControlCenter extends HTMLElement {
           по UDP. Так делают Wi-Fi-устройства и шлюзы.</span>
         <span class="small"><b>Узлы Zigbee за шлюзом не вещают никогда</b> — ни один
           из них тут не появится, сколько ни обновляй. Их список знает только
-          шлюз и облачный аккаунт, поэтому добавляются они мастером интеграции
-          с привязанным аккаунтом Tuya.</span>
+          шлюз и облачный аккаунт, поэтому добавляются они кнопкой «Добавить
+          устройство» — там список из учётной записи Tuya.</span>
         <span class="small mut">Настроенные устройства целиком видны на вкладках
           «Обзор» и «Карта связей», а не здесь.</span>
       </div>${cardClose}`;
@@ -1487,6 +1523,10 @@ class BmsControlCenter extends HTMLElement {
     return `<div class="pad col16" style="max-width:1440px">
       <div class="row16">
         <div style="flex:2 1 520px;min-width:320px" class="col16">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${btn("Добавить устройство", { act: "setup-flow", data: `data-step="add_device"`, primary: true, ico: "i-plus" })}
+            ${btn("Добавить облачный замок", { act: "setup-flow", data: `data-step="add_cloud_lock"` })}
+          </div>
           ${suspectBox}
           ${replaceBox}
           ${gwBox}
@@ -1513,13 +1553,6 @@ class BmsControlCenter extends HTMLElement {
                ["Ключ берётся из облака", "Локальный ключ подставляется из привязанного облачного аккаунта Tuya и никогда не показывается в панели."]]
               .map(([t, b]) => `<div><div style="font-size:12.5px;font-weight:600;margin-bottom:3px">${t}</div>
                 <div class="small mut" style="line-height:1.5">${b}</div></div>`).join("")}
-          </div>${cardClose}
-          ${cardOpen("Ручное добавление")}
-          <div style="padding:14px;display:flex;flex-direction:column;gap:9px">
-            <span class="small mut">Устройство из списка слева добавляется прямо здесь —
-              по образцу соседнего изделия сущности переносятся сразу. Мастер интеграции
-              нужен, только если набор датапоинтов уникален и образца нет.</span>
-            ${btn("Открыть мастер интеграции", { act: "open-flow", ico: "i-plus" })}
           </div>${cardClose}
         </aside>
       </div></div>`;
@@ -1802,6 +1835,13 @@ class BmsControlCenter extends HTMLElement {
     return `<div class="pad col16" style="max-width:1440px">
       <div class="row16">
         <div style="flex:2 1 520px;min-width:320px" class="col16">
+          ${cardOpen("Настройка")}
+          <div style="padding:14px;display:flex;gap:8px;flex-wrap:wrap">
+            ${btn("Добавить устройство", { act: "setup-flow", data: `data-step="add_device"`, primary: true, ico: "i-plus" })}
+            ${btn("Изменить устройство", { act: "setup-pick", ico: "i-pencil" })}
+            ${btn("Учётная запись Tuya", { act: "setup-flow", data: `data-step="configure_cloud"` })}
+            ${btn("Облачный замок", { act: "setup-flow", data: `data-step="add_cloud_lock"` })}
+          </div>${cardClose}
           ${this.homeSettings()}
           ${cards}
         </div>
@@ -1909,19 +1949,25 @@ class BmsControlCenter extends HTMLElement {
       this.s.deviceId = id; this.s.deviceTab = "status"; this.d.device = null;
       return this.go("device");
     }
-    if (a === "open-flow") {
-      const entry = this.d.overview?.entries?.[0];
-      window.history.pushState(null, "", "/config/integrations/integration/bms_integration");
-      window.dispatchEvent(new CustomEvent("location-changed"));
-      return;
+    if (a === "add-device" || a === "setup-flow") {
+      const entries = (this.d.overview?.entries || []).map(({ entry_id, title }) => ({ entry_id, title }));
+      return this.openSetup({ mode: "flow", step: el.dataset.step || "add_device", entries }, el);
     }
-    if (a === "add-device") {
-      this.toast("Устройство добавляется через мастер интеграции — открываю");
-      return this.onClick({ composedPath: () => [{ dataset: { act: "open-flow" } }] });
+    if (a === "setup-pick") { this.s.deviceId = null; this.d.device = null; return this.go("device"); }
+    if (a === "setup-device") {
+      return this.openSetup({ mode: "device", deviceId: id, name: this.d.device?.device?.name }, el);
     }
-    if (a === "edit-entity") {
-      window.history.pushState(null, "", "/config/integrations/integration/bms_integration");
-      window.dispatchEvent(new CustomEvent("location-changed"));
+    if (a === "setup-entity") {
+      const dev = this.d.device?.device;
+      if (!dev) return;
+      return this.openSetup({ mode: "entity", deviceId: dev.device_id, device: dev.name,
+        platform: el.dataset.platform, dp: el.dataset.dp ?? null, name: el.dataset.name }, el);
+    }
+    if (a === "setup-template") {
+      try {
+        const res = await this.ws("setup/export_template", { device_id: id });
+        this.toast(`Шаблон «${res.name}» сохранён`);
+      } catch (err) { this.toast(err?.message || "Не удалось сохранить шаблон", true); }
       return;
     }
     if (a === "copy-diag") {
@@ -2043,7 +2089,7 @@ class BmsControlCenter extends HTMLElement {
         this.logAction(true, `Добавлено ${res.name}: сущностей ${res.entities}`);
         this.toast(res.entities
           ? `Добавлено, сущностей по образцу: ${res.entities}`
-          : "Добавлено. Сущности настройте в мастере интеграции.");
+          : "Добавлено. Сущности добавьте в карточке устройства, вкладка «Сущности».");
         this.s.addDevice = null;
       } catch (err) {
         this.logAction(false, `Добавление ${id}: ${err?.message || err}`);
@@ -2216,7 +2262,7 @@ const SPRITE = `<svg width="0" height="0" style="position:absolute" aria-hidden=
 
 // ---------------------------------------------------------------- стили --
 const CSS = `
-:host{display:block;background:${C.bg};min-height:100vh;
+:host{display:block;color-scheme:light;background:${C.bg};min-height:100vh;
   font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue','Segoe UI',sans-serif;
   color:${C.ink};-webkit-font-smoothing:antialiased}
 *{box-sizing:border-box}

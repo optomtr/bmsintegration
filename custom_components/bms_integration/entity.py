@@ -333,11 +333,14 @@ class LocalTuyaEntity(RestoreEntity, pytuya.ContextualLogger):
     def device_info(self):
         """Return device information for the device registry."""
         device_config = self._device_config
-        device_info = DeviceInfo(
+        # Поля собираем заранее: с 2026.12 DeviceInfo - dataclass, и запись по
+        # ключу (device_info["..."]) ядро уберёт в 2027.12. Создание с
+        # именованными полями одинаково работает и на старых ядрах.
+        fields = {
             # Serial numbers are unique identifiers within a specific domain
-            identifiers={(DOMAIN, f"local_{device_config.id}")},
+            "identifiers": {(DOMAIN, f"local_{device_config.id}")},
             **device_registry_fields(device_config),
-        )
+        }
         if self._device.is_subdevice and self._device.id != self._device.gateway.id:
             # Only claim a parent that actually exists. Nothing registers a
             # device directly - a registry entry appears because an entity
@@ -367,14 +370,14 @@ class LocalTuyaEntity(RestoreEntity, pytuya.ContextualLogger):
             )
             if gateway is not None:
                 if VIA_DEVICE_ID_SUPPORTED:
-                    device_info["via_device_id"] = gateway.id
+                    fields["via_device_id"] = gateway.id
                 else:
                     # Ядро до 2026.9 ключа via_device_id не знает: регистр
                     # падал с TypeError на каждой сущности за шлюзом (с
                     # объекта на 2026.6.4 - 121 сущность из 136 без
                     # состояния). Там работает прежний via_device.
-                    device_info["via_device"] = gateway_ident
-        return device_info
+                    fields["via_device"] = gateway_ident
+        return DeviceInfo(**fields)
 
     @property
     def name(self) -> str:

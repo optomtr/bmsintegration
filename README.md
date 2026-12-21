@@ -31,6 +31,19 @@ the license text.
 
 ## What changed
 
+- The whole Home Assistant options menu now lives in the panel. A single entity
+  is edited straight from the device card - before, fixing one sensor's decimal
+  point meant stepping through the forms of every entity of that device. Pick
+  the reading that is right («1,1 / 11 / 110 °C») and the multiplier sets
+  itself, on the running sensor, without reconnecting the house. Also there:
+  adding and removing entities, device address / key / protocol (a hub's new
+  address follows to its children), adding devices with the wizard's own steps,
+  the Tuya account and the cloud lock. Forms come from the same schemas as the
+  wizard; keys never reach the browser from the edit forms.
+- The wizard refuses an empty Tuya account in words instead of an error 500, and
+  a device that does not answer is reported as such, not as an unknown error.
+- `DeviceInfo` is built from fields, not assigned by key: core 2026.12
+  deprecates that and 2027.12 removes it.
 - An honest device status in the panel. "Online" used to mean only that the
   hub's socket is open, so it was shown for a lamp the hub itself lists as
   offline and for an air conditioner that accepts commands and does nothing

@@ -201,6 +201,14 @@ def main() -> int:
         else:
             print(f"✓ команда прошла: {command['entity']} {command['before']} → {command['after']}")
 
+        menu = result.get("menu") or {"выполнено": False}
+        broken = [name for name, ok in menu.items() if ok is False or ok is None or ok == 0]
+        if broken:
+            print(f"✗ меню панели: {menu}")
+            failed = True
+        else:
+            print(f"✓ меню панели: {menu}")
+
         for line in errors:
             print("✗ ошибка в журнале:", line[:400])
         for line in deprecated:

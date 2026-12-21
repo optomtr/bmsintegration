@@ -172,7 +172,7 @@ PICK_ENTITY_SCHEMA = vol.Schema(
 
 CONF_MASS_CONFIGURE = "mass_configure"
 MASS_CONFIGURE_SCHEMA = {vol.Optional(CONF_MASS_CONFIGURE, default=False): bool}
-CUSTOM_DEVICE = {"Add Device Manually": "..."}
+CUSTOM_DEVICE = {"Добавить устройство вручную": "..."}
 
 
 class LocaltuyaConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -435,7 +435,7 @@ class LocalTuyaOptionsFlowHandler(OptionsFlow):
         self.selected_device = None
         errors = {}
         if user_input is not None:
-            if user_input[SELECTED_DEVICE] != CUSTOM_DEVICE["Add Device Manually"]:
+            if user_input[SELECTED_DEVICE] != next(iter(CUSTOM_DEVICE.values())):
                 self.selected_device = user_input[SELECTED_DEVICE]
 
             if user_input.pop(CONF_MASS_CONFIGURE, False):
@@ -455,10 +455,10 @@ class LocalTuyaOptionsFlowHandler(OptionsFlow):
                     for fail_dev in fails.values():
                         devices_fails += f"\n{fail_dev['name']}: {fail_dev['reason']}"
 
-                    msg = f"Succeeded devices: ``{len(devices)}``\n ```{devices_sucessed}\n```"
+                    msg = f"Настроены устройства: ``{len(devices)}``\n ```{devices_sucessed}\n```"
                     if fails:
-                        msg += f" \n Failed devices: ``{len(fails)}``\n ```{devices_fails}\n```"
-                    msg += "\nClick on submit to add the devices"
+                        msg += f" \n Не удалось настроить: ``{len(fails)}``\n ```{devices_fails}\n```"
+                    msg += "\nПодтвердите, чтобы добавить их"
 
                     return await self.async_step_confirm(
                         msg=msg,
@@ -493,7 +493,7 @@ class LocalTuyaOptionsFlowHandler(OptionsFlow):
         for dev_id, dev in allDevices.items():
             if dev_id not in configured_Devices:
                 if dev.get(CONF_NODE_ID, None) is not None:
-                    devices[dev_id] = "Sub Device"
+                    devices[dev_id] = "за хабом"
                 else:
                     devices[dev_id] = dev.get(CONF_TUYA_IP, "")
         devices.update(
@@ -523,7 +523,7 @@ class LocalTuyaOptionsFlowHandler(OptionsFlow):
         devices = {}
         for dev_id, configured_dev in self.config_entry.data[CONF_DEVICES].items():
             if configured_dev.get(CONF_NODE_ID, None):
-                devices[dev_id] = "Sub Device"
+                devices[dev_id] = "за хабом"
             else:
                 devices[dev_id] = configured_dev[CONF_HOST]
 
@@ -669,7 +669,12 @@ class LocalTuyaOptionsFlowHandler(OptionsFlow):
                 errors["base"] = "subdevice_empty_dps"
             except EmptyDpsList:
                 errors["base"] = "empty_dps"
-            except (OSError, ValueError, pytuya.parser.DecodeError) as ex:
+            except OSError as ex:
+                # Адрес молчит или соединение рвётся. Текст у таймаута пустой, и
+                # человек видел «Произошла неизвестная ошибка.» с точкой.
+                _LOGGER.debug("Cannot reach the device: %r", ex)
+                errors["base"] = "cannot_connect"
+            except (ValueError, pytuya.parser.DecodeError) as ex:
                 _LOGGER.debug("Unexpected exception: %s", ex)
                 placeholders["ex"] = str(ex)
                 errors["base"] = "unknown"
@@ -687,10 +692,10 @@ class LocalTuyaOptionsFlowHandler(OptionsFlow):
             )
 
             self.nodeID = defaults.get(CONF_NODE_ID, None)
-            placeholders["for_device"] = f" for device `{dev_id}`"
+            placeholders["for_device"] = f" `{dev_id}`"
             if self.nodeID:
                 placeholders.update(
-                    {"for_device": f"for Sub-Device `{dev_id}.NodeID {self.nodeID}`"}
+                    {"for_device": f" `{dev_id}` (NodeID {self.nodeID})"}
                 )
             if dev_id in cloud_devs:
                 cloud_local_key = cloud_devs[dev_id].get(CONF_LOCAL_KEY)
@@ -699,11 +704,11 @@ class LocalTuyaOptionsFlowHandler(OptionsFlow):
                     # of the device and logs are routinely shared.
                     _LOGGER.info("New local_key detected for device %s", dev_id)
                     defaults[CONF_LOCAL_KEY] = cloud_devs[dev_id].get(CONF_LOCAL_KEY)
-                    note = "\nNOTE: a new local_key has been retrieved using cloud API"
-                    placeholders = {"for_device": f" for device `{dev_id}`.{note}"}
+                    note = " (подставлен новый ключ из облака)"
+                    placeholders = {"for_device": f" `{dev_id}`{note}"}
                     if self.nodeID:
                         placeholders = {
-                            "for_device": f" for sub-device `{dev_id}.\nNodeID {self.nodeID}.{note}`"
+                            "for_device": f" `{dev_id}` (NodeID {self.nodeID}){note}"
                         }
             schema = schema_suggested_values(options_schema(self.entities), **defaults)
         else:
@@ -781,13 +786,13 @@ class LocalTuyaOptionsFlowHandler(OptionsFlow):
             )
 
         if not is_cloud:
-            err_msg = f"This feature requires cloud API setup for now"
+            err_msg = "для этого нужна учётная запись Tuya"
         elif not device_data:
-            err_msg = f"Couldn't find your device in the cloud account you using"
+            err_msg = "устройства нет в подключённой учётной записи Tuya"
         elif not category:
-            err_msg = f"Your device category isn't supported"
+            err_msg = "облако не сообщает категорию устройства"
         elif not dev_data:
-            err_msg = f"Couldn't find the data for your device category: {category}."
+            err_msg = f"для категории «{category}» нет готового набора сущностей"
 
         placeholders = {"err_msg": err_msg}
 
@@ -1585,6 +1590,11 @@ async def validate_input(entry_runtime: HassLocalTuyaData, data):
 
 async def attempt_cloud_connection(user_input):
     """Create device."""
+    required = (CONF_CLIENT_ID, CONF_CLIENT_SECRET, CONF_USER_ID)
+    if not all(str(user_input.get(field) or "").strip() for field in required):
+        # Пустой секрет ронял подпись запроса: мастер отвечал ошибкой 500.
+        return None, {"reason": "cloud_fields_required", "msg": ""}
+
     cloud_api = TuyaCloudApi(
         user_input.get(CONF_REGION),
         user_input.get(CONF_CLIENT_ID),

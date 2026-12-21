@@ -79,6 +79,13 @@ was silently never executed.
   them, so this one covers a hub with no datapoints of its own, a chunked
   sub-device reply, an offline and a "nearby" child, and a device that goes
   completely silent.
+- `test_house_accidents.py` — house accidents rehearsed end to end against the
+  simulator: power cut, forgetful hub, re-pairing, new address, unplugged and
+  disobedient devices, a connection lost while a command waits its turn.
+- `test_setup_menu.py`, `test_setup_menu_js.py` — the options menu inside the
+  panel: one entity is edited without touching the others or what the form does
+  not show, a hub's address follows to its children, keys stay on the server,
+  values keep their types. The canary runs the same commands on a real core.
 - `test_discovery.py` — the only component that parses input from anything on
   the LAN: malformed datagrams cannot raise out of the endpoint, the device
   cache is bounded, and a listener that dies rebinds itself instead of leaving
