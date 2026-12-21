@@ -1000,7 +1000,7 @@ class BmsControlCenter extends HTMLElement {
           <span>${esc(r.name)}</span></div>
         <div class="dhead">
           <span class="dico" style="background:${soft(st.color, .12)};color:${st.color}">${icon(r.is_subdevice ? "i-zigbee" : "i-wifi", 22)}</span>
-          <div style="min-width:0;flex:1">
+          <div style="min-width:0;flex:1 1 280px">
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <span style="font-size:19px;font-weight:600;letter-spacing:-.01em">${esc(r.name)}</span>${pill(r.state)}
             </div>
